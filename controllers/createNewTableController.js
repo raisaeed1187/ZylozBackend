@@ -1,8 +1,8 @@
 const sql = require("mssql");
+const storage = require("../services/storage");
 const express = require("express");
 const crypto = require('crypto');
 const multer = require("multer");
-const { BlobServiceClient } = require("@azure/storage-blob"); 
 const fs = require("fs");
 
 // const {constents} = require('../constents');
@@ -12,13 +12,6 @@ const store = require('../store');
 
 
 const upload = multer({ dest: "uploads/" });
-
-const AZURE_STORAGE_CONNECTION_STRING = process.env.AZURE_STORAGE_CONNECTION_STRING;
-const CONTAINER_NAME = "documents";
-const blobServiceClient = BlobServiceClient.fromConnectionString(AZURE_STORAGE_CONNECTION_STRING);
-const containerClient = blobServiceClient.getContainerClient(CONTAINER_NAME);
-
-
 
 const states = {
     currentDate : helper.methods.getCurrentDateTime(),
@@ -478,37 +471,11 @@ const generateUpdateQuery = (metadata, primaryKey = "ID",primaryKey2 = "ID2") =>
   return updateQuery;
 };
 
-async function uploadDocument(req){ 
-    try {
-        if(req.file){
-            const blobName = req.file.originalname;
-            const blockBlobClient = containerClient.getBlockBlobClient(blobName);
-            const uploadFilePath = req.file.path;
-    
-            // Upload file to Azure Blob Storage
-            const uploadStream = fs.createReadStream(uploadFilePath);
-            await blockBlobClient.uploadStream(uploadStream);
-            fs.unlinkSync(uploadFilePath); // Delete local file
-    
-            const fileUrl = blockBlobClient.url;
-            console.log('fileUrl');
-            console.log(fileUrl);
-            return fileUrl
-
-        }else{
-            return '';
-        }
-        // const pool = await sql.connect(dbConfig);
-        // await pool.request()
-        //     .input("fileName", sql.NVarChar, blobName)
-        //     .input("fileUrl", sql.NVarChar, fileUrl)
-        //     .query("INSERT INTO Documents (FileName, FileUrl) VALUES (@fileName, @fileUrl)");
-
-        // res.status(200).json({ message: "File uploaded successfully", url: fileUrl });
-    } catch (error) {
-        console.error(error);
-        throw new Error(error.message);
-    }
+// Storage backend (Azure / local disk) is chosen in services/storage.js.
+// This controller only needs the URL.
+async function uploadDocument(req){
+    const { fileUrl } = await storage.uploadDocument(req.file);
+    return fileUrl;
 }
 
 

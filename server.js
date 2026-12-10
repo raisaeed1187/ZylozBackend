@@ -154,6 +154,11 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 app.use(cors());
 
+// Uploaded documents, when STORAGE_DRIVER=local (see services/storage.js).
+// Public like the Azure container was: the unguessable key is the access token.
+const storageService = require("./services/storage");
+app.use(`/${storageService.CONTAINER_NAME}`, storageService.localFilesRouter());
+
 
 
 // const storage = multer.diskStorage({

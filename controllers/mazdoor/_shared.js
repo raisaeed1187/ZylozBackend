@@ -1,39 +1,24 @@
 // Shared plumbing for the Mazdoor module controllers — kept in one place since
 // every Mazdoor controller needs the same DB/tenant wiring and (for the portal
-// signup flow) the same Azure blob upload used elsewhere in this app.
+// signup flow) the same document upload used elsewhere in this app.
 const sql = require("mssql");
+const storage = require("../../services/storage");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
 const fs = require("fs");
 const crypto = require("crypto");
 require("dotenv").config();
-const { BlobServiceClient } = require("@azure/storage-blob");
 const store = require("../../store");
 const { setCurrentDatabase, setCurrentUser } = require("../../constents").actions;
 const { setTenantContext } = require("../../helper/db/sqlTenant");
 
 const SECRET_KEY = process.env.SECRET_KEY;
 
-const AZURE_STORAGE_CONNECTION_STRING = process.env.AZURE_STORAGE_CONNECTION_STRING;
-const CONTAINER_NAME = "documents";
-const blobServiceClient = BlobServiceClient.fromConnectionString(AZURE_STORAGE_CONNECTION_STRING);
-const containerClient = blobServiceClient.getContainerClient(CONTAINER_NAME);
-
-// Mirrors uploadDocument() in customerController.js — uploads a multer disk
-// file to Azure Blob Storage and returns {fileName, fileUrl}.
+// Stores a multer disk file via services/storage.js (Azure or local disk)
+// and returns {fileName, fileUrl}.
 async function uploadDocument(file) {
-    if (!file) return { fileName: "", fileUrl: "" };
-
-    const blobName = file.originalname;
-    const blockBlobClient = containerClient.getBlockBlobClient(blobName);
-    const uploadStream = fs.createReadStream(file.path);
-    await blockBlobClient.uploadStream(uploadStream);
-    fs.unlinkSync(file.path);
-
-    return {
-        fileName: blobName.split(".").slice(0, -1).join("."),
-        fileUrl: blockBlobClient.url,
-    };
+    const { fileName, fileUrl } = await storage.uploadDocument(file);
+    return { fileName, fileUrl };
 }
 
 // mazdoorUpload (server.js) is a multer .any() instance, so req.files is a

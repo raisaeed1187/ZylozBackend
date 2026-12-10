@@ -8,7 +8,6 @@ const { setCurrentDatabase,setCurrentUser } = require('../../constents').actions
 const fs = require("fs");
 const crypto = require('crypto');
 const multer = require("multer");
-const { BlobServiceClient } = require("@azure/storage-blob"); 
 const constentsSlice = require("../../constents");
 const { sendEmail } = require("../../services/mailer");
 const { getPOSentTemplate } = require("../../utils/poSentTemplate");
@@ -18,13 +17,6 @@ const { helper } = require("../../helper");
 
 const SECRET_KEY = process.env.SECRET_KEY;
 
-const AZURE_STORAGE_CONNECTION_STRING = process.env.AZURE_STORAGE_CONNECTION_STRING;
-const CONTAINER_NAME = "documents";
-const blobServiceClient = BlobServiceClient.fromConnectionString(AZURE_STORAGE_CONNECTION_STRING);
-const containerClient = blobServiceClient.getContainerClient(CONTAINER_NAME);
- 
-  
- 
 // Save Header & Items -- in side this stock in code, need to change from gitbub
 const textileStockOutSaveUpdate = async (req, res) => {
   const formData = req.body;

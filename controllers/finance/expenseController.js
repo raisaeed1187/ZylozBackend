@@ -1,4 +1,5 @@
 const sql = require("mssql");
+const storage = require("../../services/storage");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
@@ -8,7 +9,6 @@ const { setCurrentDatabase,setCurrentUser } = require('../../constents').actions
 const fs = require("fs");
 const crypto = require('crypto');
 const multer = require("multer");
-const { BlobServiceClient } = require("@azure/storage-blob"); 
 const constentsSlice = require("../../constents");
 const { setTenantContext } = require("../../helper/db/sqlTenant");
 const { helper } = require("../../helper");
@@ -16,12 +16,6 @@ const { helper } = require("../../helper");
 
 const SECRET_KEY = process.env.SECRET_KEY;
 
-const AZURE_STORAGE_CONNECTION_STRING = process.env.AZURE_STORAGE_CONNECTION_STRING;
-const CONTAINER_NAME = "documents";
-const blobServiceClient = BlobServiceClient.fromConnectionString(AZURE_STORAGE_CONNECTION_STRING);
-const containerClient = blobServiceClient.getContainerClient(CONTAINER_NAME);
-
-  
 const expenseSaveUpdate = async (req,res)=>{
     const formData = req.body; 
     
@@ -282,10 +276,6 @@ async function expenseItemSaveUpdate(req, expenseId,transaction) {
         console.log('req.files');
         console.log(req.files);
 
-        // Azure Storage setup
-        const blobServiceClient = BlobServiceClient.fromConnectionString(process.env.AZURE_STORAGE_CONNECTION_STRING);
-        const containerClient = blobServiceClient.getContainerClient("expenses");
-
         for (let rowIdx = 0; rowIdx < expenseItems.length; rowIdx++) {
             const item = expenseItems[rowIdx];
             console.log('loop item');
@@ -532,40 +522,10 @@ const getPettyCashDetails = async (req, res) => {
 };
 // end of getPettyCashDetails
  
-async function uploadDocument(file){ 
-    try {
-         
-
-        if(file){
-            const blobName = file.originalname;
-            const blockBlobClient = containerClient.getBlockBlobClient(blobName);
-            const uploadFilePath = file.path;
-    
-            // Upload file to Azure Blob Storage
-            const uploadStream = fs.createReadStream(uploadFilePath);
-            await blockBlobClient.uploadStream(uploadStream);
-            fs.unlinkSync(uploadFilePath); // Delete local file
-    
-            const fileUrl = blockBlobClient.url;
-            console.log('fileUrl');
-            console.log(fileUrl);
-            const fileInfo = {
-                fileName: blobName.split('.').slice(0, -1).join('.'),
-                fileUrl:fileUrl
-            }
-            return fileInfo
-
-        }else{
-            const fileInfo = {
-                fileName: '',
-                fileUrl:''
-            }
-            return fileInfo;
-        }
-    } catch (error) {
-        console.error(error);
-        throw new Error(error.message);
-    }
+// Storage backend (Azure / local disk) is chosen in services/storage.js
+async function uploadDocument(file){
+    const { fileName, fileUrl } = await storage.uploadDocument(file);
+    return { fileName, fileUrl };
 }
 // end of uploadDocument
 
