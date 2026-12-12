@@ -29,6 +29,16 @@ if (!["azure", "local"].includes(DRIVER)) {
 if (DRIVER === "local" && !PUBLIC_BASE_URL) {
     throw new Error("STORAGE_DRIVER=local needs PUBLIC_FILES_BASE_URL (e.g. https://api.example.com)");
 }
+if (DRIVER === "local") {
+    // Warn at startup (not only on the first upload) when the folder is unusable,
+    // e.g. a server path like /var/www/files copied into a laptop's .env.
+    try {
+        fs.mkdirSync(LOCAL_DIR, { recursive: true });
+        fs.accessSync(LOCAL_DIR, fs.constants.W_OK);
+    } catch (err) {
+        console.error(`[storage] WARNING: uploads will fail, cannot write to ${LOCAL_DIR} (${err.code}). Check STORAGE_LOCAL_DIR in .env.`);
+    }
+}
 
 // Unique key per upload so two files with the same name no longer overwrite
 // each other. The original name stays readable at the end.

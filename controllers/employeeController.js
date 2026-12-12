@@ -458,20 +458,18 @@ const employeeDeductionSaveUpdate = async (req,res)=>{
            
             await transaction.begin();
             
-            const request = new sql.Request(transaction);
-              
-
-            try { 
+            try {
                 const frequencyCount = parseInt(formData.deductionFrequency) || 1;
                 let currentPayrollDate = new Date(formData.effectiveFrom + '-01'); // Convert 'YYYY-MM' to a full date string (e.g., '2025-03-01')
- 
-                for (let i = 0; i < frequencyCount; i++) {  
+
+                for (let i = 0; i < frequencyCount; i++) {
                     if(i > 0)
                     currentPayrollDate.setMonth(currentPayrollDate.getMonth() + 1);
-                    
+
                     const updatedPayrollDate = currentPayrollDate.toISOString().split('T')[0]; // Format to 'YYYY-MM-DD'
 
-                
+                    // new Request per installment: re-adding the same inputs to one Request fails from the 2nd month
+                    const request = new sql.Request(transaction);
                     let result = await request
                         .input('EmployeeId', sql.NVarChar, formData.employeeId)
                         .input('DeductionType', sql.NVarChar, formData.deductionType)
@@ -489,14 +487,13 @@ const employeeDeductionSaveUpdate = async (req,res)=>{
                         .output('NewID', sql.NVarChar(255)) 
                         .execute('EmployeeDeduction_Save_Update');
                 
-                }   
-                  
-                const runPayrollQuery = `exec Get_PayrollOutput '${formData.payrollDate ? formData.payrollDate : currentPayrollDate}'`; 
-                
-                const runPayrollReq = new sql.Request(transaction);
-                 
-                const apiRunPayrollResponse = await runPayrollReq.query(runPayrollQuery);  
-                 
+                }
+
+                // Payroll is recalculated inside EmployeeDeduction_Save_Update (EXEC Save_PayrollOutput -> Payroll_Calculate).
+                // The old Get_PayrollOutput (##draftPayrollTable) call was removed: its result was never used and it
+                // fails when two components share a name ("Column names in each table must be unique").
+                await transaction.commit();
+
                 res.status(200).json({
                     message: 'Employee deduction saved/updated',
                     data: '' //result
@@ -569,12 +566,9 @@ const employeeOneTimeAllowanceSaveUpdate = async (req,res)=>{
                     .output('NewID', sql.NVarChar(255)) 
                     .execute('EmployeeOneTimeAllowance_Save_Update');
 
-                const now = new Date(); 
-                const formattedDate = getStartOfMonth(now); 
-                const runPayrollQuery = `exec Get_PayrollOutput '${formData.payrollDate ? formData.payrollDate : currentPayrollDate}'`; 
-                
-                const apiRunPayrollResponse = await pool.request().query(runPayrollQuery);  
-                
+                // Payroll is recalculated inside EmployeeOneTimeAllowance_Save_Update (EXEC Save_PayrollOutput).
+                // Old Get_PayrollOutput (##draftPayrollTable) call removed - unused result, fails on duplicate component names.
+
                     
                     
                 res.status(200).json({
@@ -654,9 +648,10 @@ const employeeSalaryAdjustmentSaveUpdate = async (req,res)=>{
                                     .execute('EmployeeDeduction_Save_Update'); 
 
                             }
-                    }    
-                    const runPayrollQuery = `exec Get_PayrollOutput '${formData.payrollDate ? formData.payrollDate : newCurrentPayrollDate}'`; 
-                    const apiRunPayrollResponse = await pool.request().query(runPayrollQuery);  
+                    }
+                    // Payroll is recalculated inside each Save_Update proc (EXEC Save_PayrollOutput -> Payroll_Calculate).
+                    // Old Get_PayrollOutput (##draftPayrollTable) call removed: its result was never used and it threw
+                    // "Column names in each table must be unique" after the 1st employee, so the rest were never saved.
                 }
                 res.status(200).json({
                     message: 'Employee deduction saved/updated',
