@@ -1,7 +1,16 @@
 const {
-    sql, uploadDocument, filesByField, newId,
-    getTenantPool, registerPortalUser,
+    sql, uploadDocument, filesByField, newId, getTenantPool, isValidPhone,
 } = require("./_shared");
+const { findLoginByEmail, issuePortalCredentials } = require("./portalCredentials");
+
+const issueAgencyCredentials = (req, pool, { agencyId, email, agencyName, organizationId }) =>
+    issuePortalCredentials(req, pool, {
+        principalType: "agency",
+        principalId: agencyId,
+        email,
+        name: agencyName,
+        organizationId,
+    });
 
 // AgenciesList.jsx / AgencySelector.jsx (list) and AgencyCreation.jsx (details)
 // read camelCase fields (agencyName, contactPerson, ...) but the stored procs
@@ -56,11 +65,41 @@ function toDetailsRow(row) {
     };
 }
 
+// Create: the Requester only has to give Name, Type, Country, Email and Phone
+// (the agency fills the rest in itself from the portal's My Profile page),
+// and a portal login with a system-generated password is created and emailed
+// to the agency in the same request. Update: plain save, no login changes.
 const agencySaveUpdate = async (req, res) => {
     const formData = req.body;
+    const isNew = !formData.ID2;
+    const email = (formData.email || formData.agencyEmail || "").trim();
 
     try {
+        const phoneError = [["phone", "Phone number"], ["whatsapp", "WhatsApp number"]]
+            .find(([key]) => String(formData[key] || "").trim() && !isValidPhone(formData[key]));
+        if (phoneError) {
+            return res.status(400).json({ message: `${phoneError[1]} must contain digits only (e.g. +971 50 123 4567).`, data: null });
+        }
+
         const pool = await getTenantPool(req);
+
+        if (isNew) {
+            const missing = [
+                ["agencyName", "Agency name"],
+                ["agencyType", "Agency type"],
+                ["countryOfRegistration", "Country"],
+                ["phone", "Phone number"],
+            ].filter(([key]) => !String(formData[key] || "").trim()).map(([, label]) => label);
+            if (!email) missing.splice(3, 0, "Email");
+            if (missing.length > 0) {
+                return res.status(400).json({ message: `${missing.join(", ")} required.`, data: null });
+            }
+            // Checked before saving so a taken email doesn't leave behind an
+            // agency that has no way to log in.
+            if (await findLoginByEmail(pool, email)) {
+                return res.status(400).json({ message: `A portal login already exists for ${email}. Use a different email address.`, data: null });
+            }
+        }
 
         const result = await pool.request()
             .input("ID2", sql.NVarChar(65), formData.ID2 || null)
@@ -74,7 +113,7 @@ const agencySaveUpdate = async (req, res) => {
             .input("WebsiteUrl", sql.NVarChar(255), formData.websiteUrl || null)
             .input("ContactPerson", sql.NVarChar(150), formData.contactPerson)
             .input("Designation", sql.NVarChar(100), formData.designation || null)
-            .input("Email", sql.NVarChar(150), formData.email || formData.agencyEmail)
+            .input("Email", sql.NVarChar(150), email)
             .input("Phone", sql.NVarChar(30), formData.phone || formData.agencyPhone)
             .input("Whatsapp", sql.NVarChar(30), formData.whatsapp || null)
             .input("Address", sql.NVarChar(500), formData.address || null)
@@ -90,6 +129,25 @@ const agencySaveUpdate = async (req, res) => {
             .execute("dbo.usp_Mazdoor_Agency_SaveUpdate");
 
         const saved = result.recordset[0];
+        let message = saved.Message;
+        let portalAccess = null;
+
+        if (isNew) {
+            try {
+                portalAccess = await issueAgencyCredentials(req, pool, {
+                    agencyId: saved.ID2,
+                    email,
+                    agencyName: formData.agencyName,
+                    organizationId: formData.organizationId || null,
+                });
+                message = portalAccess.emailSent
+                    ? `Agency created. Login details sent to ${portalAccess.email}.`
+                    : `Agency created, but the login email to ${portalAccess.email} could not be sent. Use "Send Credentials" on the agency to retry.`;
+            } catch (e) {
+                message = `Agency created, but its portal login could not be created (${e.message}). Use "Send Credentials" on the agency to retry.`;
+                portalAccess = { email, emailSent: false, error: e.message };
+            }
+        }
 
         const documents = filesByField(req, "documents");
         if (documents.length > 0) {
@@ -106,15 +164,20 @@ const agencySaveUpdate = async (req, res) => {
             }
         }
 
-        res.status(200).json({ message: saved.Message, data: saved });
+        res.status(200).json({ message, data: { ...saved, portalAccess } });
     } catch (error) {
         return res.status(400).json({ message: error.message, data: null });
     }
 };
 // end of agencySaveUpdate
 
+// includeOthers (Requester's Agencies screen): besides this company's own
+// agencies (every status — isMine: true), also return other ACTIVE agencies
+// that have a portal login (self-registered, or added by another company) —
+// the same marketplace the "Submit to Agency" picker uses — as isMine: false.
+// Those are view-only: details/save stay tenant-scoped.
 const getAgenciesList = async (req, res) => {
-    const { organizationId } = req.body;
+    const { organizationId, includeOthers } = req.body;
 
     try {
         const pool = await getTenantPool(req);
@@ -123,7 +186,25 @@ const getAgenciesList = async (req, res) => {
             .input("OrganizationID", sql.NVarChar(65), organizationId || null)
             .execute("dbo.usp_Mazdoor_Agency_List");
 
-        res.status(200).json({ message: "Agencies list loaded successfully!", data: result.recordset.map(toListRow) });
+        const mine = result.recordset.map((row) => ({ ...toListRow(row), isMine: true }));
+        if (!includeOthers) {
+            return res.status(200).json({ message: "Agencies list loaded successfully!", data: mine });
+        }
+
+        const others = await pool.request()
+            .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
+            .query(`SELECT [ID2],[AgencyName],[AgencyType],[LicenseNumber],[CountryOfRegistration],
+                           [ContactPerson],[Email],[Phone],[City],[StatusId],[CreatedAt]
+                    FROM [dbo].[MazdoorAgency] ma
+                    WHERE ma.[IsDeleted] = 0 AND ma.[StatusId] = 'Active'
+                      AND ma.[TenantID] <> @TenantID
+                      AND EXISTS (SELECT 1 FROM [dbo].[Users] u WHERE u.[AgencyId] = ma.[ID2] AND u.[TenantId] = ma.[TenantID])
+                    ORDER BY ma.[AgencyName]`);
+
+        res.status(200).json({
+            message: "Agencies list loaded successfully!",
+            data: [...mine, ...others.recordset.map((row) => ({ ...toListRow(row), isMine: false }))],
+        });
     } catch (error) {
         return res.status(400).json({ message: error.message, data: null });
     }
@@ -143,8 +224,17 @@ const getAgenciesForAssignment = async (req, res) => {
         const result = await pool.request()
             .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
             .execute("dbo.usp_Mazdoor_Agency_ListForAssignment");
+        // isMine: added by this company (same tenant) — the picker lists them
+        // first. The proc doesn't return TenantID, so look the ids up here.
+        const ownRes = await pool.request()
+            .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
+            .query(`SELECT [ID2] FROM [dbo].[MazdoorAgency] WHERE [TenantID] = @TenantID AND [IsDeleted] = 0`);
+        const ownIds = new Set(ownRes.recordset.map((r) => String(r.ID2).toLowerCase()));
 
-        res.status(200).json({ message: "Agencies list loaded successfully!", data: result.recordset.map(toListRow) });
+        res.status(200).json({
+            message: "Agencies list loaded successfully!",
+            data: result.recordset.map((row) => ({ ...toListRow(row), isMine: ownIds.has(String(row.ID2).toLowerCase()) })),
+        });
     } catch (error) {
         return res.status(400).json({ message: error.message, data: null });
     }
@@ -234,42 +324,51 @@ const agencyAcceptDeclineMpr = async (req, res) => {
 };
 // end of agencyAcceptDeclineMpr
 
-// Lets an internal admin create login credentials for an agency they created
-// directly (AgencyCreation.jsx) rather than one that self-registered via the
-// portal — those never get a Users-table login otherwise. Re-running this for
-// an agency that already has portal access fails cleanly via
-// User_Registeration's own "already registered" check — no extra guard needed.
+// "Send Credentials" on the agency edit screen (AgencyCreation.jsx). Creates
+// the agency's portal login if it has none yet, or resets its password if it
+// does, then emails the new system-generated password — the admin never types
+// or sees it. Also the retry path when the email sent at creation failed.
 const grantAgencyPortalAccess = async (req, res) => {
-    const { agencyId, email, password } = req.body;
+    const { agencyId } = req.body;
 
     try {
-        if (!password || password.length < 6) {
-            return res.status(400).json({ message: "Password must be at least 6 characters.", data: null });
-        }
-
         const pool = await getTenantPool(req);
 
-        // registerPortalUser needs the agency's own OrganizationID to assign
-        // it on the new login (UserOrganization row) — an admin-created
-        // agency already has one set by agencySaveUpdate, unlike a
-        // self-registered one which gets a brand-new tenant+org at signup
-        // time (see createPortalTenant/portalSignup).
+        // Scoped to the caller's own tenant — an admin can only issue
+        // credentials for agencies they created.
         const agencyRow = await pool.request()
             .input("Id", sql.NVarChar(65), agencyId)
-            .query(`SELECT [OrganizationID] FROM [dbo].[MazdoorAgency] WHERE [ID2] = @Id`);
-        const organizationId = agencyRow.recordset[0]?.OrganizationID || null;
+            .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
+            .query(`SELECT [AgencyName], [Email], [OrganizationID] FROM [dbo].[MazdoorAgency]
+                    WHERE [ID2] = @Id AND [TenantID] = @TenantID AND [IsDeleted] = 0`);
+        const agency = agencyRow.recordset[0];
+        if (!agency) {
+            return res.status(400).json({ message: "Agency not found.", data: null });
+        }
+        if (!agency.Email) {
+            return res.status(400).json({ message: "Save an email address for this agency first.", data: null });
+        }
 
-        await registerPortalUser(pool, {
-            tenantId: req.authUser.tenantId,
-            organizationId,
-            database: req.authUser.database,
-            email,
-            password,
+        const result = await issueAgencyCredentials(req, pool, {
             agencyId,
-            createdBy: req.authUser.username,
+            email: agency.Email,
+            agencyName: agency.AgencyName,
+            organizationId: agency.OrganizationID || null,
         });
 
-        res.status(200).json({ message: "Portal access granted successfully!", data: { agencyId, email } });
+        if (!result.emailSent) {
+            return res.status(400).json({
+                message: `Portal login is ready for ${result.email}, but the email could not be sent. Check the mail settings and try again.`,
+                data: { agencyId, email: result.email, loginCreated: true },
+            });
+        }
+
+        res.status(200).json({
+            message: result.isReset
+                ? `New password sent to ${result.email}.`
+                : `Portal login created and sent to ${result.email}.`,
+            data: { agencyId, email: result.email },
+        });
     } catch (error) {
         return res.status(400).json({ message: error.message, data: null });
     }

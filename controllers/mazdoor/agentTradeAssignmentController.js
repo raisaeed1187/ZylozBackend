@@ -1,4 +1,5 @@
 const { sql, getTenantPool, resolveManpowerRequestTenantId } = require("./_shared");
+const { callerName } = require("./portalCredentials");
 
 function toDateStr(value) {
     if (!value) return null;
@@ -33,7 +34,8 @@ const agentTradeAssignmentSaveUpdate = async (req, res) => {
             .input("TenantID", sql.NVarChar(65), tenantId)
             .input("OrganizationID", sql.NVarChar(65), formData.organizationId || null)
             .input("Assignments", sql.NVarChar(sql.MAX), formData.assignments)
-            .input("CreatedBy", sql.NVarChar(100), req.authUser.username)
+            // Agency portal tokens carry userName/email, not username.
+            .input("CreatedBy", sql.NVarChar(100), callerName(req))
             .execute("dbo.usp_Mazdoor_AgentTradeAssignment_SaveUpdate");
 
         res.status(200).json({ message: result.recordset[0].Message, data: result.recordset[0] });
@@ -240,6 +242,16 @@ const getAgentSubMprs = async (req, res) => {
                 .execute("dbo.usp_Mazdoor_InterviewSchedule_Details");
             const hasSchedule = !!scheduleRes.recordsets[0]?.[0];
 
+            // Onboarding for a Sub-MPR has no record of its own — candidates
+            // are saved with OnboardingScreenID = SubMprCode, so "onboarding
+            // started" means at least one candidate exists for it.
+            const candidateRes = await pool.request()
+                .input("SubMprCode", sql.NVarChar(65), subMprCode)
+                .input("TenantID", sql.NVarChar(65), entry.tenantId)
+                .query(`SELECT COUNT(1) AS Cnt FROM [dbo].[MazdoorCandidate]
+                        WHERE [OnboardingScreenID] = @SubMprCode AND [TenantID] = @TenantID AND [IsDeleted] = 0`);
+            const candidateCount = candidateRes.recordset[0]?.Cnt || 0;
+
             subMprs.push({
                 id: subMprCode,
                 title: mprInfo.title,
@@ -252,6 +264,7 @@ const getAgentSubMprs = async (req, res) => {
                 parentMPR: mprInfo.parentMPR,
                 parentMPRCode: mprInfo.parentMPRCode,
                 hasSchedule,
+                candidateCount,
                 acceptComment: entry.acceptComment,
                 declineComment: entry.declineComment,
             });

@@ -40,7 +40,7 @@ const pct = (s) => `${(s * 100).toFixed(1)}%`;
     server: process.env.DB_SERVER,
     port: parseInt(process.env.DB_PORT, 10),
     database,
-    options: { trustServerCertificate: true, encrypt: true, enableArithAbort: true },
+    options: { trustServerCertificate: true, encrypt: true, enableArithAbort: true, serverName: 'localhost' },
   });
 
   // Tenant context is set in the same batch so it applies to this query.

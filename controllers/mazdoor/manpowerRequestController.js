@@ -111,6 +111,12 @@ const manpowerRequestSaveUpdate = async (req, res) => {
     const formData = req.body;
 
     try {
+        // A submitted request goes to an agency, so one is required (drafts
+        // may be saved without).
+        if (normalizeStatusId(formData.statusId) === "Submitted" && !formData.agencyId) {
+            return res.status(400).json({ message: "Select an agency before submitting the request.", data: null });
+        }
+
         const pool = await getTenantPool(req);
 
         const result = await pool.request()
@@ -243,10 +249,26 @@ const getManpowerRequestDetails = async (req, res) => {
             .input("TenantID", sql.NVarChar(65), tenantId)
             .execute("dbo.usp_Mazdoor_ManpowerRequest_Details");
 
+        const header = denormalizeManpowerRequestHeader(result.recordsets[0]?.[0]);
+        // Screens show the human reference (e.g. MPR-2401), not the ID2 GUID.
+        // The details proc may not return it, so read it directly if missing
+        // (same lookup getAgentSubMprs uses).
+        if (header) {
+            let referenceNo = header.ReferenceNo;
+            if (!referenceNo) {
+                const refRes = await pool.request()
+                    .input("Id", sql.NVarChar(65), Id)
+                    .input("TenantID", sql.NVarChar(65), tenantId)
+                    .query(`SELECT [ReferenceNo] FROM [dbo].[MazdoorManpowerRequest] WHERE [ID2] = @Id AND [TenantID] = @TenantID`);
+                referenceNo = refRes.recordset[0]?.ReferenceNo;
+            }
+            header.referenceNo = referenceNo || "";
+        }
+
         res.status(200).json({
             message: "Manpower request details loaded successfully!",
             data: {
-                manpowerRequestDetails: denormalizeManpowerRequestHeader(result.recordsets[0]?.[0]),
+                manpowerRequestDetails: header,
                 requirements: (result.recordsets[1] || []).map(denormalizeTrade),
                 attachments: result.recordsets[2] || [],
             },

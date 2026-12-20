@@ -1,4 +1,5 @@
 const { sql, getTenantPool, resolveOnboardingScreenTenantId } = require("./_shared");
+const { callerName } = require("./portalCredentials");
 
 // Interview scheduling is always reached from AgentDashboard.jsx, keyed by a
 // SubMprCode — an Agent's own tenant usually isn't the Requester's tenant the
@@ -10,6 +11,13 @@ const { sql, getTenantPool, resolveOnboardingScreenTenantId } = require("./_shar
 const interviewScheduleSaveUpdate = async (req, res) => {
     const { subMprCode, notes, slots } = req.body;
 
+    // Only the assigned agent creates/edits the schedule; the agency and the
+    // Requester can view it (getInterviewSchedule) but not change it.
+    // resolveOnboardingScreenTenantId below checks the Sub-MPR is this agent's.
+    if (!req.authUser.agentId) {
+        return res.status(403).json({ message: "Only the Agent can create or edit the interview schedule.", data: null });
+    }
+
     try {
         const pool = await getTenantPool(req);
         const tenantId = await resolveOnboardingScreenTenantId(pool, req, subMprCode);
@@ -18,7 +26,8 @@ const interviewScheduleSaveUpdate = async (req, res) => {
             .input("TenantID", sql.NVarChar(65), tenantId)
             .input("Notes", sql.NVarChar(sql.MAX), notes || null)
             .input("Slots", sql.NVarChar(sql.MAX), slots || null)
-            .input("CreatedBy", sql.NVarChar(100), req.authUser.username)
+            // Agent portal tokens carry userName/email, not username.
+            .input("CreatedBy", sql.NVarChar(100), callerName(req))
             .execute("dbo.usp_Mazdoor_InterviewSchedule_SaveUpdate");
 
         res.status(200).json({ message: result.recordset[0].Message, data: result.recordset[0] });

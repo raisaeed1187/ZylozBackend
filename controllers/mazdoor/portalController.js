@@ -18,7 +18,7 @@
 const {
     sql, jwt, bcrypt, SECRET_KEY,
     uploadDocument, filesByField, newId,
-    getPortalPool, createPortalTenant, getTenantPool, registerPortalUser,
+    getPortalPool, createPortalTenant, getTenantPool, registerPortalUser, isValidPhone,
     PORTAL_DEFAULT_DATABASE, setCurrentDatabase, store,
 } = require("./_shared");
 
@@ -282,4 +282,124 @@ const getPortalProfile = async (req, res) => {
 };
 // end of getPortalProfile
 
-module.exports = { portalSignup, portalLogin, getPortalProfile };
+// Agency's own "My Profile" page (Portal/AgencyProfile.jsx) — completes the
+// details a Requester left out when adding the agency. Always the caller's own
+// agency (req.authUser.agencyId from the portal token, never the request
+// body). Email stays as-is: it's the portal login username. OrganizationID
+// and StatusId are kept from the stored row.
+const updatePortalProfile = async (req, res) => {
+    const formData = req.body;
+
+    try {
+        if (req.authUser.principalType !== "agency" || !req.authUser.agencyId) {
+            return res.status(403).json({ message: "Only agency accounts can update an agency profile.", data: null });
+        }
+
+        const missing = [
+            ["agencyName", "Agency name"],
+            ["agencyType", "Agency type"],
+            ["countryOfRegistration", "Country"],
+            ["phone", "Phone number"],
+        ].filter(([key]) => !String(formData[key] || "").trim()).map(([, label]) => label);
+        if (missing.length > 0) {
+            return res.status(400).json({ message: `${missing.join(", ")} required.`, data: null });
+        }
+        const phoneError = [["phone", "Phone number"], ["whatsapp", "WhatsApp number"]]
+            .find(([key]) => String(formData[key] || "").trim() && !isValidPhone(formData[key]));
+        if (phoneError) {
+            return res.status(400).json({ message: `${phoneError[1]} must contain digits only (e.g. +971 50 123 4567).`, data: null });
+        }
+
+        const pool = await getTenantPool(req);
+
+        const current = await pool.request()
+            .input("Id", sql.NVarChar(65), req.authUser.agencyId)
+            .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
+            .query(`SELECT [Email], [OrganizationID] FROM [dbo].[MazdoorAgency]
+                    WHERE [ID2] = @Id AND [TenantID] = @TenantID AND [IsDeleted] = 0`);
+        const row = current.recordset[0];
+        if (!row) {
+            return res.status(400).json({ message: "Agency not found.", data: null });
+        }
+
+        const result = await pool.request()
+            .input("ID2", sql.NVarChar(65), req.authUser.agencyId)
+            .input("TenantID", sql.NVarChar(65), req.authUser.tenantId)
+            .input("OrganizationID", sql.NVarChar(65), row.OrganizationID || null)
+            .input("AgencyName", sql.NVarChar(200), formData.agencyName)
+            .input("AgencyType", sql.NVarChar(50), formData.agencyType || null)
+            .input("LicenseNumber", sql.NVarChar(100), formData.licenseNumber || null)
+            .input("CountryOfRegistration", sql.NVarChar(100), formData.countryOfRegistration || null)
+            .input("YearEstablished", sql.NVarChar(4), formData.yearEstablished || null)
+            .input("WebsiteUrl", sql.NVarChar(255), formData.websiteUrl || null)
+            .input("ContactPerson", sql.NVarChar(150), formData.contactPerson || null)
+            .input("Designation", sql.NVarChar(100), formData.designation || null)
+            .input("Email", sql.NVarChar(150), row.Email)
+            .input("Phone", sql.NVarChar(30), formData.phone)
+            .input("Whatsapp", sql.NVarChar(30), formData.whatsapp || null)
+            .input("Address", sql.NVarChar(500), formData.address || null)
+            .input("City", sql.NVarChar(100), formData.city || null)
+            .input("State", sql.NVarChar(100), formData.state || null)
+            .input("CountriesOfExpertise", sql.NVarChar(sql.MAX), formData.countriesOfExpertise || null)
+            .input("TradesSpecialization", sql.NVarChar(sql.MAX), formData.tradesSpecialization || null)
+            .input("MonthlyCapacity", sql.NVarChar(20), formData.monthlyCapacity || null)
+            .input("Languages", sql.NVarChar(sql.MAX), formData.languages || null)
+            .input("Notes", sql.NVarChar(sql.MAX), formData.notes || null)
+            .input("IsPortalSignup", sql.Bit, 1)
+            .input("CreatedBy", sql.NVarChar(100), req.authUser.email)
+            .execute("dbo.usp_Mazdoor_Agency_SaveUpdate");
+
+        res.status(200).json({
+            message: "Profile updated successfully",
+            data: { ...result.recordset[0], agencyName: formData.agencyName },
+        });
+    } catch (error) {
+        return res.status(400).json({ message: error.message, data: null });
+    }
+};
+// end of updatePortalProfile
+
+// Portal user changes their own password (agency or agent) — needs the
+// current one, so a stolen session alone can't lock the owner out.
+const changePortalPassword = async (req, res) => {
+    const { currentPassword, newPassword } = req.body;
+
+    try {
+        if (!currentPassword || !newPassword) {
+            return res.status(400).json({ message: "Current and new password are required.", data: null });
+        }
+        if (newPassword.length < 8) {
+            return res.status(400).json({ message: "New password must be at least 8 characters.", data: null });
+        }
+        if (newPassword === currentPassword) {
+            return res.status(400).json({ message: "New password must be different from the current one.", data: null });
+        }
+
+        const pool = await getTenantPool(req);
+        const userRow = await pool.request()
+            .input("ID2", sql.NVarChar(100), req.authUser.id)
+            .query(`SELECT [Password] FROM [dbo].[Users] WHERE [ID2] = @ID2`);
+        const user = userRow.recordset[0];
+        if (!user) {
+            return res.status(400).json({ message: "Account not found.", data: null });
+        }
+
+        const isMatch = await bcrypt.compare(currentPassword, user.Password);
+        if (!isMatch) {
+            return res.status(400).json({ message: "Current password is incorrect.", data: null });
+        }
+
+        const passwordHash = await bcrypt.hash(newPassword, 10);
+        await pool.request()
+            .input("ID2", sql.NVarChar(100), req.authUser.id)
+            .input("Password", sql.NVarChar(255), passwordHash)
+            .query(`UPDATE [dbo].[Users] SET [Password] = @Password WHERE [ID2] = @ID2`);
+
+        res.status(200).json({ message: "Password changed successfully", data: null });
+    } catch (error) {
+        return res.status(400).json({ message: error.message, data: null });
+    }
+};
+// end of changePortalPassword
+
+module.exports = { portalSignup, portalLogin, getPortalProfile, updatePortalProfile, changePortalPassword };

@@ -39,8 +39,8 @@ const states = {
             encrypt: true,
             // instancename:"SQLEXPRESS", 
             connectionTimeout: 60000,  
-            requestTimeout: 600000, 
-            // serverName: "20.233.250.253"
+            requestTimeout: 600000,
+            serverName: "localhost", // TLS SNI only (Node 25 rejects an IP here); TCP still goes to DB_SERVER
         }
     },
     // config:null,
@@ -68,7 +68,8 @@ const constentsSlice = createSlice({
                     trustedConnection:false,
                     enableArithAbort:true,
                     encrypt: true,
-                    // instancename:"SQLEXPRESS", 
+                    serverName: "localhost",
+                    // instancename:"SQLEXPRESS",
                 }
             };
         },
@@ -85,7 +86,7 @@ const constentsSlice = createSlice({
                     trustedConnection:false,
                     enableArithAbort:true, 
                     encrypt: true,
-
+                    serverName: "localhost",
                 }
             }; 
             const pool = new sql.ConnectionPool(config);
@@ -142,7 +143,8 @@ function setCurrentDatabase(database) {
             trustedConnection:false,
             enableArithAbort:true,
             encrypt: true,
-            // instancename:"SQLEXPRESS", 
+            serverName: "localhost",
+            // instancename:"SQLEXPRESS",
         }
     };
 }; 

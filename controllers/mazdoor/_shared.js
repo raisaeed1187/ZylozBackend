@@ -176,6 +176,37 @@ async function ensureMazdoorPortalRole(pool, tenantId, createdBy) {
     return roleId;
 }
 
+// Phone / WhatsApp: digits and spaces with an optional leading "+", 7–15
+// digits. Same rule as the frontend's isValidPhone (agencyOptions.js).
+function isValidPhone(value) {
+    const v = String(value || "").trim();
+    if (!/^\+?[\d\s]+$/.test(v)) return false;
+    const digits = v.replace(/\D/g, "").length;
+    return digits >= 7 && digits <= 15;
+}
+
+// System-generated portal password (emailed to the agency, never shown to or
+// typed by the Requester). Look-alike characters (0/O, 1/l/I) are left out
+// since the agency copies it by hand from an email; at least one lowercase,
+// uppercase, digit and symbol.
+function generatePortalPassword(length = 10) {
+    const lower = "abcdefghjkmnpqrstuvwxyz";
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const digits = "23456789";
+    const symbols = "@#$%&*!?";
+    const all = lower + upper + digits + symbols;
+    const pick = (set) => set[crypto.randomInt(set.length)];
+
+    const chars = [pick(lower), pick(upper), pick(digits), pick(symbols)];
+    while (chars.length < length) chars.push(pick(all));
+
+    for (let i = chars.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(i + 1);
+        [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join("");
+}
+
 // Registers a Mazdoor Agency/Agent principal as a standard Users-table login
 // — "the already-working authentication process" — then assigns the portal
 // role and activates the account (User_Registeration doesn't set IsActive
@@ -315,6 +346,8 @@ module.exports = {
     getPortalPool,
     createPortalTenant,
     registerPortalUser,
+    generatePortalPassword,
+    isValidPhone,
     resolveManpowerRequestTenantId,
     resolveOnboardingScreenTenantId,
     PORTAL_DEFAULT_DATABASE,

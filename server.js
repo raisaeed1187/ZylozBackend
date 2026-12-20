@@ -114,12 +114,12 @@ const {retailItemSaveUpdate,  retailServiceSaveUpdate,  retailOrderSaveUpdate,re
 const {getAppsList,tenantModuleSubscription} = require('./controllers/tenantController');
 
 const { agencySaveUpdate:mazdoorAgencySaveUpdate, getAgenciesList:getMazdoorAgenciesList, getAgencyDetails:getMazdoorAgencyDetails, agencyAcceptDeclineMpr, grantAgencyPortalAccess, getAgenciesForAssignment } = require('./controllers/mazdoor/agencyController');
-const { agentSaveUpdate:mazdoorAgentSaveUpdate, getAgentsList:getMazdoorAgentsList, getAgentDetails:getMazdoorAgentDetails, grantAgentPortalAccess, getAgentsForAssignment } = require('./controllers/mazdoor/agentController');
+const { agentSaveUpdate:mazdoorAgentSaveUpdate, getAgentsList:getMazdoorAgentsList, getAgentDetails:getMazdoorAgentDetails, grantAgentPortalAccess, getAgentsForAssignment, portalAgentCreate, portalAgentResendCredentials, portalAgentUpdate } = require('./controllers/mazdoor/agentController');
 const { manpowerRequestSaveUpdate, getManpowerRequestsList, getManpowerRequestsForAgency, getManpowerRequestDetails, deleteManpowerRequest } = require('./controllers/mazdoor/manpowerRequestController');
 const { agentTradeAssignmentSaveUpdate, getMazdoorAgentTradeAssignments, deleteAgentTradeAssignment, subMprGenerate, subMprAcceptDecline, getAgentSubMprs, getSubMprsForRequest } = require('./controllers/mazdoor/agentTradeAssignmentController');
-const { candidateSaveUpdate:mazdoorCandidateSaveUpdate, getCandidatesList:getMazdoorCandidatesList, deleteCandidate:deleteMazdoorCandidate, candidateStageUpdate, getOnboardingTrades, getOnboardingScreenInfo, getOnboardingScreensList, onboardingScreenSaveUpdate } = require('./controllers/mazdoor/candidateController');
+const { candidateSaveUpdate:mazdoorCandidateSaveUpdate, getCandidatesList:getMazdoorCandidatesList, deleteCandidate:deleteMazdoorCandidate, candidateStageUpdate, getOnboardingTrades, getOnboardingScreenInfo, getOnboardingScreensList, onboardingScreenSaveUpdate, getOnboardingStats } = require('./controllers/mazdoor/candidateController');
 const { interviewScheduleSaveUpdate, getInterviewSchedule } = require('./controllers/mazdoor/interviewScheduleController');
-const { portalSignup, portalLogin, getPortalProfile } = require('./controllers/mazdoor/portalController');
+const { portalSignup, portalLogin, getPortalProfile, updatePortalProfile, changePortalPassword } = require('./controllers/mazdoor/portalController');
 
 // Salon (barber commission & billing) — SQL in Frontend/sql/Salon
 const { getSalonState, getSalonMonth, saveSalonSettings, initializeSalon } = require('./controllers/salon/stateController');
@@ -1018,6 +1018,7 @@ app.post('/api/mazdoor/candidate/stage-update',authenticateToken,express.json(),
 app.post('/api/mazdoor/onboarding-trades',authenticateToken,express.json(),getOnboardingTrades );
 app.post('/api/mazdoor/onboarding-screen-info',authenticateToken,express.json(),getOnboardingScreenInfo );
 app.post('/api/mazdoor/onboarding-screens',authenticateToken,express.json(),getOnboardingScreensList );
+app.post('/api/mazdoor/onboarding-stats',authenticateToken,express.json(),getOnboardingStats );
 app.post('/api/mazdoor/onboarding-screen/save-update',authenticateToken,express.json(),onboardingScreenSaveUpdate );
 
 app.post('/api/mazdoor/interview-schedule/save-update',authenticateToken,express.json(),interviewScheduleSaveUpdate );
@@ -1026,6 +1027,11 @@ app.post('/api/mazdoor/interview-schedule',authenticateToken,express.json(),getI
 app.post('/api/mazdoor/portal/signup',express.json(),mazdoorUpload,portalSignup );
 app.post('/api/mazdoor/portal/login',express.json(),portalLogin );
 app.post('/api/mazdoor/portal/profile',authenticateToken,express.json(),getPortalProfile );
+app.post('/api/mazdoor/portal/profile/update',authenticateToken,express.json(),updatePortalProfile );
+app.post('/api/mazdoor/portal/change-password',authenticateToken,express.json(),changePortalPassword );
+app.post('/api/mazdoor/portal/agent/create',authenticateToken,express.json(),portalAgentCreate );
+app.post('/api/mazdoor/portal/agent/resend-credentials',authenticateToken,express.json(),portalAgentResendCredentials );
+app.post('/api/mazdoor/portal/agent/update',authenticateToken,express.json(),portalAgentUpdate );
 
 // end of Mazdoor module
 
