@@ -19,8 +19,31 @@ const {
     sql, jwt, bcrypt, SECRET_KEY,
     uploadDocument, filesByField, newId,
     getPortalPool, createPortalTenant, getTenantPool, registerPortalUser, isValidPhone,
-    PORTAL_DEFAULT_DATABASE, setCurrentDatabase, store,
+    PORTAL_DEFAULT_DATABASE, setCurrentDatabase, store, generatePortalPassword,
 } = require("./_shared");
+const { findLoginByEmail, portalLoginUrl } = require("./portalCredentials");
+const { sendEmail } = require("../../services/mailer");
+const { getMazdoorPortalCredentialsTemplate } = require("../../utils/mazdoorPortalCredentialsTemplate");
+
+// Required fields per role for self sign-up. Returns an error message or null.
+function validateSignup(formData, email) {
+    const isAgency = formData.role === "agency";
+    const required = isAgency
+        ? [["agencyName", "Agency name"], ["contactPerson", "Contact person"]]
+        : [["agentName", "Full name"]];
+    const missing = required.filter(([key]) => !String(formData[key] || "").trim()).map(([, label]) => label);
+    const phone = formData.phone || formData.agencyPhone || formData.agentPhone;
+    const country = isAgency
+        ? (formData.countryOfRegistration || formData.opCountry)
+        : (formData.country || formData.agentCountry);
+    if (!String(country || "").trim()) missing.push("Country");
+    if (!String(phone || "").trim()) missing.push("Phone number");
+    if (!String(email || "").trim()) missing.push("Email");
+    if (missing.length) return `${missing.join(", ")} required.`;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) return "Enter a valid email address.";
+    if (!isValidPhone(phone)) return "Phone number must contain digits only (e.g. +971 50 123 4567).";
+    return null;
+}
 
 async function saveAgency(pool, tenantId, organizationId, formData, email) {
     const result = await pool.request()
@@ -71,18 +94,49 @@ async function saveAgent(pool, tenantId, organizationId, formData, email) {
 const portalSignup = async (req, res) => {
     const formData = req.body;
 
+    let tx = null;
     try {
         if (formData.role !== "agency" && formData.role !== "agent") {
             return res.status(400).json({ message: "role must be agency or agent.", data: null });
         }
-        if (!formData.password || formData.password.length < 6) {
-            return res.status(400).json({ message: "Password must be at least 6 characters.", data: null });
+        const email = String(formData.email || formData.agencyEmail || formData.agentEmail || "").trim();
+        const validationError = validateSignup(formData, email);
+        if (validationError) {
+            return res.status(400).json({ message: validationError, data: null });
         }
 
         const pool = await getPortalPool(req);
-        const email = formData.email || formData.agencyEmail || formData.agentEmail;
 
-        const { tenantId, organizationId } = await createPortalTenant(pool, {
+        // Checked BEFORE creating anything — previously a taken email left a
+        // tenant + agency/agent behind with no login.
+        if (await findLoginByEmail(pool, email)) {
+            return res.status(400).json({
+                message: `An account already exists for ${email}. Sign in instead, or use a different email.`,
+                data: null,
+            });
+        }
+
+        // Each sign-up creates its own company (tenant), and Tenants_SaveOrUpdate
+        // rejects an email another company already uses ("Email already
+        // registered") — e.g. a Requester company's own email. Say so clearly.
+        const tenantEmail = await pool.request()
+            .input("Email", sql.NVarChar(250), email)
+            .query(`SELECT TOP 1 1 AS Found FROM [dbo].[Tenants] WHERE [Email] = @Email`);
+        if (tenantEmail.recordset.length > 0) {
+            return res.status(400).json({
+                message: `${email} is already used by a registered company. Please sign up with a different email address.`,
+                data: null,
+            });
+        }
+
+        // Everything below runs in ONE transaction: if any step fails (e.g. a
+        // database rule rejects the email), nothing is left behind — before,
+        // a failed sign-up could leave a tenant/agency with no login, which
+        // then blocked every later sign-up with the same email.
+        tx = new sql.Transaction(pool);
+        await tx.begin();
+
+        const { tenantId, organizationId } = await createPortalTenant(tx, {
             tenantName: formData.role === "agency" ? formData.agencyName : formData.agentName,
             email,
             phone: formData.phone || formData.agencyPhone || formData.agentPhone,
@@ -94,14 +148,14 @@ const portalSignup = async (req, res) => {
         let principalId;
         let fullName;
         if (formData.role === "agency") {
-            principalId = await saveAgency(pool, tenantId, organizationId, formData, email);
+            principalId = await saveAgency(tx, tenantId, organizationId, formData, email);
             fullName = formData.contactPerson || formData.agencyName;
 
             const documents = filesByField(req, "documents");
             if (documents.length > 0) {
                 const uploaded = await Promise.all(documents.map((f) => uploadDocument(f)));
                 for (const doc of uploaded) {
-                    await pool.request()
+                    await tx.request()
                         .input("ID2", sql.NVarChar(65), newId())
                         .input("TenantID", sql.NVarChar(65), tenantId)
                         .input("AgencyID", sql.NVarChar(65), principalId)
@@ -112,30 +166,65 @@ const portalSignup = async (req, res) => {
                 }
             }
         } else {
-            principalId = await saveAgent(pool, tenantId, organizationId, formData, email);
+            principalId = await saveAgent(tx, tenantId, organizationId, formData, email);
             fullName = formData.agentName;
         }
 
-        // Login credentials via the standard Users table — see
-        // registerPortalUser's comment. The MazdoorAgency/MazdoorAgent record
-        // above is created either way; this is what actually lets them log in.
-        await registerPortalUser(pool, {
+        // No approval step (user decision): self sign-ups are Active straight
+        // away. The save procs force 'Pending' for portal sign-ups, so flip it here.
+        const table = formData.role === "agency" ? "MazdoorAgency" : "MazdoorAgent";
+        await tx.request()
+            .input("Id", sql.NVarChar(65), principalId)
+            .query(`UPDATE [dbo].[${table}] SET [StatusId] = 'Active' WHERE [ID2] = @Id`);
+
+        // The password is system-generated and only ever emailed — so being
+        // able to sign in proves the email address is real (no OTP needed).
+        const password = generatePortalPassword();
+        await registerPortalUser(tx, {
             tenantId,
             organizationId,
             database: req.body.from || PORTAL_DEFAULT_DATABASE,
             email,
-            password: formData.password,
+            password,
             fullName,
             agencyId: formData.role === "agency" ? principalId : null,
             agentId: formData.role === "agent" ? principalId : null,
             createdBy: email,
         });
 
+        await tx.commit();
+        tx = null;
+
+        let emailSent = true;
+        try {
+            const label = formData.role === "agency" ? "agency" : "agent";
+            await sendEmail(
+                email,
+                `Your ${label} portal account is ready`,
+                `Username: ${email}\nPassword: ${password}`,
+                getMazdoorPortalCredentialsTemplate({
+                    principalType: formData.role,
+                    name: formData.role === "agency" ? formData.agencyName : formData.agentName,
+                    email,
+                    password,
+                    loginUrl: portalLoginUrl(req),
+                    isReset: false,
+                })
+            );
+        } catch (e) {
+            emailSent = false;
+        }
+
         res.status(200).json({
-            message: "Registration submitted — pending admin approval",
-            data: { id: principalId, role: formData.role },
+            message: emailSent
+                ? `Registration complete. Your login details have been sent to ${email}.`
+                : `Registration complete, but the email to ${email} could not be sent. Please contact the administrator to resend your login details.`,
+            data: { id: principalId, role: formData.role, email, emailSent },
         });
     } catch (error) {
+        if (tx) {
+            try { await tx.rollback(); } catch { /* already rolled back by SQL Server */ }
+        }
         return res.status(400).json({ message: error.message, data: null });
     }
 };

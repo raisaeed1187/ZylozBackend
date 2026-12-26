@@ -109,4 +109,4 @@ async function issuePortalCredentials(req, pool, { principalType, principalId, e
     return { email: loginEmail, emailSent, isReset };
 }
 
-module.exports = { findLoginByEmail, issuePortalCredentials, callerName };
+module.exports = { findLoginByEmail, issuePortalCredentials, callerName, portalLoginUrl };
