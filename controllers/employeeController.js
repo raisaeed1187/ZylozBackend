@@ -1383,10 +1383,16 @@ const employeeLeaveSaveUpdate = async (req,res)=>{
                 await setTenantContext(pool,req);
 
                 let result = null;
-                if(formData.resumeDate){  
+                if(formData.resumeDate){
+                    // 2 = approve, 3 = reject, 4 = resume
+                    const statusId = Number(formData.statusId);
+                    if(![2,3,4].includes(statusId)){
+                        return res.status(400).json({ message: 'Invalid leave status.',data:null});
+                    }
                      result = await pool.request()
-                    .input('ID2', sql.NVarChar(250), formData.ID2)   
-                    .input("isResumed", sql.Bit, 1)
+                    .input('ID2', sql.NVarChar(250), formData.ID2)
+                    .input("statusId", sql.Int, statusId)
+                    .input("isResumed", sql.Bit, statusId === 4 ? 1 : 0)
                     .input("resumptionDate", sql.Date, formData.resumeDate) 
                     .input("remarks", sql.NVarChar(500), formData.reason) 
                     .input('createdBy', sql.NVarChar(250), req.authUser.username) 
